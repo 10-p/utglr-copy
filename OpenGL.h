@@ -726,6 +726,12 @@ class UOpenGLRenderDevice : public URenderDevice {
 	bool m_rpMasked;
 	bool m_rpSetDepthEqual;
 
+	//Draw names for gl4es: the complex surface being drawn and its passes so far, the gouraud and tile batches
+	QWORD m_csDrawName;
+	INT m_csDrawPass;
+	QWORD m_gpDrawName;
+	QWORD m_tileDrawName;
+
 	void (UOpenGLRenderDevice::*m_pRenderPassesNoCheckSetupProc)(void);
 	void (FASTCALL UOpenGLRenderDevice::*m_pRenderPassesNoCheckSetup_SingleOrDualTextureAndDetailTextureProc)(FTextureInfo &);
 

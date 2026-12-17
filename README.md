@@ -28,6 +28,10 @@ It adds:
 * **gl4es back end**: with `UTGLR_USE_GL4ES` every GL entry point resolves through gl4es (desktop GL
   on GLES 2 / WebGL), which `Init` configures and initialises; on a threaded web build gl4es uses
   Emscripten's entry-point resolver.
+* **Draw names for gl4es**: with `UTGLR_USE_GL4ES` each draw is named (`gl4es_drawName`), so that while its new
+  program builds gl4es makes it with the last ready program that name drew with: a complex surface by its texture,
+  its lightmap and its poly flags plus the pass, a gouraud batch and a tile by their texture and poly flags, lines,
+  points and the screen flash by their kind.
 * **Web rendering fixes**: 2D overlay tiles draw without the depth test, zone fog maps are enabled,
   and without the combine extensions the fog pass falls back to `GL_MODULATE`.
 * **MinGW Windows target**: `UTGLR_USE_WGL` / `UTGLR_USE_SDL` choose between the driver's own WGL

@@ -81,6 +81,33 @@ extern "C" int ufront_backbuffer_samples(int Samples); // provided by the engine
 
 static const TCHAR *g_pSection = TEXT("OpenGLDrv.OpenGLRenderDevice");
 
+// The name of the next draw for gl4es: while the draw's program builds, it is made with the last ready program that
+// name drew with. A name mixes the draw's kind, the cache ids of what it draws, its poly flags and its pass.
+#ifdef UTGLR_USE_GL4ES
+static inline void NameDraw(QWORD Name) {
+	gl4es_drawName(Name);
+}
+#else
+static inline void NameDraw(QWORD) {
+}
+#endif
+
+static inline QWORD DrawNameMix(QWORD H, QWORD V) {
+	H ^= V + 0x9E3779B97F4A7C15ULL + (H << 6) + (H >> 2);
+	H *= 0xFF51AFD7ED558CCDULL;
+	return H ^ (H >> 33);
+}
+
+enum EDrawNameKind {
+	DRAWNAME_SURFACE = 1,
+	DRAWNAME_GOURAUD,
+	DRAWNAME_TILE,
+	DRAWNAME_LINE,
+	DRAWNAME_POINT,
+	DRAWNAME_FLASH,
+	DRAWNAME_SELECTION
+};
+
 
 /*-----------------------------------------------------------------------------
 	Vertex programs.
@@ -3960,6 +3987,12 @@ void UOpenGLRenderDevice::DrawComplexSurface(FSceneNode* Frame, FSurfaceInfo& Su
 	m_rpMasked = ((PolyFlags & PF_Masked) == 0) ? false : true;
 	m_rpSetDepthEqual = false;
 
+	//The surface's draw name: its texture, its lightmap without the cache id's type byte (one per surface, lit
+	//statically or dynamically) and its poly flags
+	m_csDrawName = DrawNameMix(DrawNameMix(DrawNameMix(DRAWNAME_SURFACE, Surface.Texture->CacheID),
+		Surface.LightMap ? (Surface.LightMap->CacheID & ~(QWORD)0xFF) : 0), PolyFlags);
+	m_csDrawPass = 0;
+
 
 	//Do static render passes state setup
 	if (UseFragmentProgram) {
@@ -4071,6 +4104,7 @@ void UOpenGLRenderDevice::DrawComplexSurface(FSceneNode* Frame, FSurfaceInfo& Su
 		}
 
 		for (FSavedPoly* Poly = Facet.Polys; Poly; Poly = Poly->Next) {
+			NameDraw(DrawNameMix(DRAWNAME_SELECTION, PolyFlags & (PF_Selected | PF_FlatShaded)));
 			glBegin(GL_TRIANGLE_FAN);
 			for (INT i = 0; i < Poly->NumPts; i++) {
 				glVertex3fv(&Poly->Pts[i]->Point.X);
@@ -4246,6 +4280,9 @@ void UOpenGLRenderDevice::DrawGouraudPolygonOld(FSceneNode* Frame, FTextureInfo&
 	glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 #endif
 
+	//The name the buffered path gives this texture and poly flags; the fog pass has its own
+	const QWORD DrawName = DrawNameMix(DrawNameMix(DRAWNAME_GOURAUD, Info.CacheID), PolyFlags);
+	NameDraw(DrawName);
 	glDrawArrays(GL_TRIANGLE_FAN, 0, Index);
 
 #ifdef UTGLR_RUNE_BUILD
@@ -4270,6 +4307,7 @@ void UOpenGLRenderDevice::DrawGouraudPolygonOld(FSceneNode* Frame, FTextureInfo&
 			Index++;
 		}
 
+		NameDraw(DrawNameMix(DrawName, 2));
 		glDrawArrays(GL_TRIANGLE_FAN, 0, Index);
 	}
 
@@ -4391,6 +4429,8 @@ void UOpenGLRenderDevice::DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& In
 		//Update current poly flags
 		m_curPolyFlags = PolyFlags;
 		m_curPolyFlags2 = PolyFlags2;
+
+		m_gpDrawName = DrawNameMix(DrawNameMix(DRAWNAME_GOURAUD, Info.CacheID), PolyFlags);
 
 		//Set request near Z range hack projection flag
 		m_requestNearZRangeHackProjection = (PolyFlags2 & PF2_NEAR_Z_RANGE_HACK) ? true : false;
@@ -4671,6 +4711,8 @@ void UOpenGLRenderDevice::DrawTile(FSceneNode* Frame, FTextureInfo& Info, FLOAT 
 			m_curPolyFlags = PolyFlags;
 			m_curPolyFlags2 = PolyFlags2;
 
+			m_tileDrawName = DrawNameMix(DrawNameMix(DRAWNAME_TILE, Info.CacheID), PolyFlags);
+
 #ifdef UTGLR_RUNE_BUILD
 			if (Info.Palette && Info.Palette[128].A != 255 && !(PolyFlags & (PF_Translucent | PF_AlphaBlend))) {
 #elif UTGLR_UNREAL_227_BUILD
@@ -4876,6 +4918,7 @@ void UOpenGLRenderDevice::DrawTile(FSceneNode* Frame, FTextureInfo& Info, FLOAT 
 		FLOAT SV1 = (V) * TexInfoVMult;
 		FLOAT SV2 = (V + VL) * TexInfoVMult;
 
+		NameDraw(DrawNameMix(DrawNameMix(DRAWNAME_TILE, Info.CacheID), PolyFlags));
 		glBegin(GL_TRIANGLE_FAN);
 
 		glTexCoord2f(SU1, SV1);
@@ -4965,6 +5008,7 @@ void UOpenGLRenderDevice::Draw3DLine(FSceneNode* Frame, FPlane Color, DWORD Line
 		SetBlend(PF_Highlighted | PF_Occlude);
 		glColor3fv(&Color.X);
 
+		NameDraw(DRAWNAME_LINE);
 		glBegin(GL_LINES);
 		glVertex3fv(&P1.X);
 		glVertex3fv(&P2.X);
@@ -5018,6 +5062,7 @@ void UOpenGLRenderDevice::Draw2DLine(FSceneNode* Frame, FPlane Color, DWORD Line
 		return;
 	}
 
+	NameDraw(DRAWNAME_LINE);
 	glBegin(GL_LINES);
 	glVertex3f(X1Pos, Y1Pos, P1.Z);
 	glVertex3f(X2Pos, Y2Pos, P2.Z);
@@ -5094,6 +5139,7 @@ void UOpenGLRenderDevice::Draw2DPoint(FSceneNode* Frame, FPlane Color, DWORD Lin
 		return;
 	}
 
+	NameDraw(DRAWNAME_POINT);
 	glBegin(GL_TRIANGLE_FAN);
 	glVertex3f(X1Pos, Y1Pos, Z);
 	glVertex3f(X2Pos, Y1Pos, Z);
@@ -5247,6 +5293,7 @@ void UOpenGLRenderDevice::EndFlash() {
 			ZCoord = (((ZCoord - 0.5f) / 7.5f) * 4.0f) + 4.0f;
 		}
 
+		NameDraw(DRAWNAME_FLASH);
 		glBegin(GL_TRIANGLE_FAN);
 		glVertex3f(RFX2 * (-1.0f * ZCoord), RFY2 * (-1.0f * ZCoord), ZCoord);
 		glVertex3f(RFX2 * (+1.0f * ZCoord), RFY2 * (-1.0f * ZCoord), ZCoord);
@@ -7287,11 +7334,14 @@ void UOpenGLRenderDevice::RenderPassesExec(void) {
 	m_rpForceSingle = true;
 
 
+	const QWORD DrawName = DrawNameMix(m_csDrawName, ++m_csDrawPass);
 	if (UseMultiDrawArrays && (m_csPolyCount > 1)) {
+		NameDraw(DrawName);
 		glMultiDrawArraysEXT(GL_TRIANGLE_FAN, MultiDrawFirstArray, MultiDrawCountArray, m_csPolyCount);
 	}
 	else {
 		for (INT PolyNum = 0; PolyNum < m_csPolyCount; PolyNum++) {
+			NameDraw(DrawName);
 			glDrawArrays(GL_TRIANGLE_FAN, MultiDrawFirstArray[PolyNum], MultiDrawCountArray[PolyNum]);
 		}
 	}
@@ -7342,11 +7392,14 @@ void UOpenGLRenderDevice::RenderPassesExec_SingleOrDualTextureAndDetailTexture(F
 	//Single texture rendering does not need to be forced here since the detail texture is always the last pass
 
 
+	const QWORD DrawName = DrawNameMix(m_csDrawName, ++m_csDrawPass);
 	if (UseMultiDrawArrays && (m_csPolyCount > 1)) {
+		NameDraw(DrawName);
 		glMultiDrawArraysEXT(GL_TRIANGLE_FAN, MultiDrawFirstArray, MultiDrawCountArray, m_csPolyCount);
 	}
 	else {
 		for (INT PolyNum = 0; PolyNum < m_csPolyCount; PolyNum++) {
+			NameDraw(DrawName);
 			glDrawArrays(GL_TRIANGLE_FAN, MultiDrawFirstArray[PolyNum], MultiDrawCountArray[PolyNum]);
 		}
 	}
@@ -7885,6 +7938,8 @@ void UOpenGLRenderDevice::DrawDetailTexture(FTextureInfo &DetailTextureInfo, INT
 	FLOAT RNearZ = 1.0f / NearZ;
 	FLOAT DetailScale = 1.0f;
 	do {
+		const QWORD DrawName = DrawNameMix(m_csDrawName, ++m_csDrawPass);
+
 		//Set up new NearZ and rescan points if subsequent pass
 		if (detailPassNum > 0) {
 			//Adjust NearZ and detail texture scaling
@@ -7943,6 +7998,7 @@ void UOpenGLRenderDevice::DrawDetailTexture(FTextureInfo &DetailTextureInfo, INT
 					Index++;
 				}
 
+				NameDraw(DrawName);
 				glDrawArrays(GL_TRIANGLE_FAN, StartIndex, NumPts);
 			}
 			//Otherwise, no clipping required, or clipping required, but DetailClipping not enabled
@@ -7961,6 +8017,7 @@ void UOpenGLRenderDevice::DrawDetailTexture(FTextureInfo &DetailTextureInfo, INT
 					Index++;
 				}
 
+				NameDraw(DrawName);
 				glDrawArrays(GL_TRIANGLE_FAN, StartIndex, NumPts);
 			}
 			//Otherwise, clipping required and DetailClipping enabled
@@ -8029,6 +8086,7 @@ void UOpenGLRenderDevice::DrawDetailTexture(FTextureInfo &DetailTextureInfo, INT
 					Index++;
 				}
 
+				NameDraw(DrawName);
 				glDrawElements(GL_TRIANGLE_FAN, NextIndex, GL_UNSIGNED_INT, IndexList);
 			}
 		}
@@ -8081,6 +8139,7 @@ void UOpenGLRenderDevice::DrawDetailTexture_FP(FTextureInfo &DetailTextureInfo) 
 	DisableSubsequentClientTextures(0);
 
 
+	const QWORD DrawName = DrawNameMix(m_csDrawName, ++m_csDrawPass);
 	INT *pNumPts = &MultiDrawCountArray[0];
 	DWORD *pDetailTextureIsNear = DetailTextureIsNearArray;
 	DWORD csPolyCount = m_csPolyCount;
@@ -8094,6 +8153,7 @@ void UOpenGLRenderDevice::DrawDetailTexture_FP(FTextureInfo &DetailTextureInfo) 
 			continue;
 		}
 
+		NameDraw(DrawName);
 		glDrawArrays(GL_TRIANGLE_FAN, Index, NumPts);
 		Index += NumPts;
 	}
@@ -8285,6 +8345,7 @@ void UOpenGLRenderDevice::EndGouraudPolygonBufferingNoCheck(void) {
 #endif
 
 	// Actually render the triangles.
+	NameDraw(m_gpDrawName);
 	glDrawArrays(GL_TRIANGLES, 0, BufferedVerts);
 
 #ifdef UTGLR_DEBUG_ACTOR_WIREFRAME
@@ -8314,6 +8375,7 @@ void UOpenGLRenderDevice::EndTileBufferingNoCheck(void) {
 	SetColorState();
 
 	//Draw the quads
+	NameDraw(m_tileDrawName);
 	glDrawArrays(GL_QUADS, 0, BufferedTileVerts);
 
 	BufferedTileVerts = 0;
