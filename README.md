@@ -15,10 +15,13 @@ Reserved." and "Portions copyright 1999 Epic Games, Inc."), and the bundled Khro
 
 ## The branch
 
-`main` serves every engine: Unreal Tournament v400 (engine-ut99 and its v436 branch) and Harry Potter and the
-Chamber of Secrets (UE1 build 433; engine-hp2 and its retail branch). `UTGLR_ENGINE_UT99DC` selects the SDL2
+`main` serves every engine: Unreal Tournament v400 (engine-ut99 and its v436 branch), Unreal 226 (engine-unreal1's
+`feat/v226-compat`) and Harry Potter and the Chamber of Secrets (UE1 build 433; engine-hp2 and its retail branch). `UTGLR_ENGINE_UT99DC` selects the SDL2
 platform layer, `UTGLR_USE_GL4ES` the gl4es back end and `UTGLR_ENGINE_HP2` the HP2 interface; a build that
-defines none of them compiles the author's code paths.
+defines none of them compiles the author's code paths. An engine's build can set more (the list is in `OpenGL.h`): a
+header of its own (`UTGLR_ENGINE_HEADER`), members of the render device (`UTGLR_ENGINE_METHODS`), straight alpha from
+the vertices (`UTGLR_VERTEX_ALPHA`), clamped textures (`UTGLR_HAS_TEXCLAMP`), the far plane (`UTGLR_FAR_PLANE`) and a
+matrix for a texture's coordinates (`UTGLR_UV_MATRIX`, applied as the unit's texture matrix).
 
 It adds:
 
@@ -38,6 +41,8 @@ It adds:
   window and SDL, and the inline assembly and SEH blocks compile only with MSVC.
 * **Multisampled back buffer on the web**: `UseAA` asks the engine for a back buffer with `NumAASamples`
   samples (`ufront_backbuffer_samples`, WebGL 2 only).
+* **32-bit textures**: a `TEXF_RGBA8` texture uploads its eight bits a channel as they are; only light and fog maps
+  (`TEXF_RGBA7`, seven bits) are doubled.
 * **LP64 pointer arithmetic**: pointer alignment and the bind-map node offset go through `UPTRINT`.
 * **Device information once a process**: the GL strings, `GL_EXTENSIONS`, the `Device supports` lines, the depth and
   AA bits and the texture units and limits are logged at the first `SetRes`; a later one logs them only with the

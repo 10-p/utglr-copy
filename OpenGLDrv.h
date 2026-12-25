@@ -63,6 +63,10 @@ static inline SDL_Rect** SDL_ListModes( void*, Uint32 ) { return (SDL_Rect**)-1;
 #include "Engine.h"
 #include "UnRender.h"
 
+#ifdef UTGLR_ENGINE_HEADER
+#include UTGLR_ENGINE_HEADER
+#endif
+
 #ifdef UTGLR_UNREAL_227_BUILD
 // Hack so I don't have to move UOpenGLRenderDevice's interface into a header.  --ryan.
 //#define AUTO_INITIALIZE_REGISTRANTS_OPENGLDRV UOpenGLRenderDevice::StaticClass();

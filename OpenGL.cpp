@@ -1107,9 +1107,9 @@ static void FASTCALL Buffer3Verts(UOpenGLRenderDevice *pRD, FTransTexture** Pts)
 		else if (pRD->m_requestedColorFlags & UOpenGLRenderDevice::CF_COLOR_ARRAY) {
 #ifdef UTGLR_RUNE_BUILD
 			pSingleColorArray->color = UOpenGLRenderDevice::FPlaneTo_RGB_Aub(&P->Light, pRD->m_gpAlpha);
-#elif defined(UTGLR_ENGINE_HP2)
+#elif defined(UTGLR_VERTEX_ALPHA)
 			//Straight-alpha polys carry their opacity per vertex in Light.W
-			pSingleColorArray->color = pRD->m_hp2VertexAlpha ? UOpenGLRenderDevice::FPlaneTo_RGBA(&P->Light) : UOpenGLRenderDevice::FPlaneTo_RGB_A255(&P->Light);
+			pSingleColorArray->color = pRD->m_vertexAlpha ? UOpenGLRenderDevice::FPlaneTo_RGBA(&P->Light) : UOpenGLRenderDevice::FPlaneTo_RGB_A255(&P->Light);
 #else
 			pSingleColorArray->color = UOpenGLRenderDevice::FPlaneTo_RGB_A255(&P->Light);
 #endif
@@ -1599,8 +1599,8 @@ void UOpenGLRenderDevice::BufferAdditionalClippedVerts(FTransTexture** Pts, INT 
 		else if (m_requestedColorFlags & CF_COLOR_ARRAY) {
 #ifdef UTGLR_RUNE_BUILD
 			SingleColorArray[BufferedVerts].color = FPlaneTo_RGB_Aub(&P->Light, m_gpAlpha);
-#elif defined(UTGLR_ENGINE_HP2)
-			SingleColorArray[BufferedVerts].color = m_hp2VertexAlpha ? FPlaneTo_RGBA(&P->Light) : FPlaneTo_RGB_A255(&P->Light);
+#elif defined(UTGLR_VERTEX_ALPHA)
+			SingleColorArray[BufferedVerts].color = m_vertexAlpha ? FPlaneTo_RGBA(&P->Light) : FPlaneTo_RGB_A255(&P->Light);
 #else
 			SingleColorArray[BufferedVerts].color = FPlaneTo_RGB_A255(&P->Light);
 #endif
@@ -2284,6 +2284,12 @@ UBOOL UOpenGLRenderDevice::SetRes(INT NewX, INT NewY, INT NewColorBytes, UBOOL F
 	if (DebugBit(DEBUG_BIT_BASIC)) dbgPrintf("utglr: UseSSE2 = %u\n", UseSSE2);
 
 	SetGamma(Viewport->GetOuterUClient()->Brightness);
+#ifdef UTGLR_UV_MATRIX
+	//A new context's texture matrices are identities
+	for (u = 0; u < MAX_TMUNITS; u++) {
+		m_uvMatrix[u].bOn = false;
+	}
+#endif
 
 	//Restrict dynamic tex id recycle level range
 	if (DynamicTexIdRecycleLevel < 10) DynamicTexIdRecycleLevel = 10;
@@ -2980,6 +2986,9 @@ UBOOL UOpenGLRenderDevice::Init(UViewport* InViewport, INT NewX, INT NewY, INT N
 	// SupportsFogMaps is a capability, not a config property, so the zero-initialised web render device
 	// starts without it; the engine generates zone fog maps only when it is set.
 	SupportsFogMaps = 1;
+#endif
+#ifdef UTGLR_ENGINE_FLAGS
+	UTGLR_ENGINE_FLAGS;
 #endif
 
 	if (NumDevices == 0) {
@@ -3949,14 +3958,18 @@ void UOpenGLRenderDevice::DrawComplexSurface(FSceneNode* Frame, FSurfaceInfo& Su
 	//Save number of points
 	m_csPtCount = numVerts;
 
+#ifndef UTGLR_ENGINE_HP2
+	DWORD PolyFlags = Surface.PolyFlags;
+#endif
+
 	//See if detail texture should be drawn
 	//FogMap and DetailTexture are mutually exclusive effects
 	bool drawDetailTexture = false;
 	if ((DetailTextures != 0) && Surface.DetailTexture && !Surface.FogMap) {
 		drawDetailTexture = true;
 	}
-#ifdef UTGLR_ENGINE_HP2
-	//A see-through Lumos surface gets no detail pass: its modulated overlay would darken what shows through
+#ifdef UTGLR_VERTEX_ALPHA
+	//A see-through surface gets no detail pass: its modulated overlay would darken what shows through
 	if (PolyFlags & PF_AlphaBlend) {
 		drawDetailTexture = false;
 	}
@@ -3975,10 +3988,6 @@ void UOpenGLRenderDevice::DrawComplexSurface(FSceneNode* Frame, FSurfaceInfo& Su
 		}
 	}
 
-
-#ifndef UTGLR_ENGINE_HP2
-	DWORD PolyFlags = Surface.PolyFlags;
-#endif
 
 	//Initialize render passes state information
 	m_rpPassCount = 0;
@@ -4262,7 +4271,7 @@ void UOpenGLRenderDevice::DrawGouraudPolygonOld(FSceneNode* Frame, FTextureInfo&
 		if (m_requestedColorFlags & CF_COLOR_ARRAY) {
 #ifdef UTGLR_RUNE_BUILD
 			SingleColorArray[Index].color = FPlaneTo_RGB_Aub(&P->Light, alpha);
-#elif defined(UTGLR_ENGINE_HP2)
+#elif defined(UTGLR_VERTEX_ALPHA)
 			//Straight-alpha polys carry their opacity per vertex in Light.W
 			SingleColorArray[Index].color = (PolyFlags & PF_AlphaBlend) ? FPlaneTo_RGBA(&P->Light) : FPlaneTo_RGB_A255(&P->Light);
 #else
@@ -4417,9 +4426,15 @@ void UOpenGLRenderDevice::DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& In
 		PolyFlags2 |= PF2_NEAR_Z_RANGE_HACK;
 	}
 
+#ifdef UTGLR_UV_MATRIX
+	FUVMatrix NextUVMatrix;
+#endif
 	if ((m_curPolyFlags != PolyFlags) ||
 		(m_curPolyFlags2 != PolyFlags2) ||
 		(TexInfo[0].CurrentCacheID != CacheID) ||
+#ifdef UTGLR_UV_MATRIX
+		UVMatrixDiffers(0, &Info, NextUVMatrix) ||
+#endif
 		((BufferedVerts + NumPts) >= (VERTEX_ARRAY_SIZE - 14)) ||
 		(BufferedVerts == 0))
 	{
@@ -4494,11 +4509,11 @@ void UOpenGLRenderDevice::DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& In
 			m_gpAlpha = appRound(Info.Texture->Alpha * 255.0f);
 			m_pBuffer3VertsProc = Buffer3Verts;
 		}
-#elif defined(UTGLR_ENGINE_HP2)
-		//A straight-alpha batch (PF_Highlighted|PF_Translucent from HP2AdjustPolyFlags) takes its vertex
+#elif defined(UTGLR_VERTEX_ALPHA)
+		//A straight-alpha batch (HP2: PF_Highlighted|PF_Translucent from HP2AdjustPolyFlags) takes its vertex
 		//alpha from Light.W; only the generic Buffer3Verts writes it (modulated batches use constant white)
-		m_hp2VertexAlpha = ((PolyFlags & PF_AlphaBlend) && (m_requestedColorFlags & CF_COLOR_ARRAY)) ? true : false;
-		if (m_hp2VertexAlpha) {
+		m_vertexAlpha = ((PolyFlags & PF_AlphaBlend) && (m_requestedColorFlags & CF_COLOR_ARRAY)) ? true : false;
+		if (m_vertexAlpha) {
 			m_pBuffer3VertsProc = Buffer3Verts;
 		}
 #endif
@@ -4695,10 +4710,16 @@ void UOpenGLRenderDevice::DrawTile(FSceneNode* Frame, FTextureInfo& Info, FLOAT 
 			}
 		}
 
+#ifdef UTGLR_UV_MATRIX
+		FUVMatrix NextUVMatrix;
+#endif
 		//Check if need to start new tile buffering
 		if ((m_curPolyFlags != PolyFlags) ||
 			(m_curPolyFlags2 != PolyFlags2) ||
 			(TexInfo[0].CurrentCacheID != CacheID) ||
+#ifdef UTGLR_UV_MATRIX
+			UVMatrixDiffers(0, &Info, NextUVMatrix) ||
+#endif
 			(BufferedTileVerts >= (VERTEX_ARRAY_SIZE - 4)) ||
 			(BufferedTileVerts == 0))
 		{
@@ -4715,7 +4736,7 @@ void UOpenGLRenderDevice::DrawTile(FSceneNode* Frame, FTextureInfo& Info, FLOAT 
 
 #ifdef UTGLR_RUNE_BUILD
 			if (Info.Palette && Info.Palette[128].A != 255 && !(PolyFlags & (PF_Translucent | PF_AlphaBlend))) {
-#elif UTGLR_UNREAL_227_BUILD
+#elif defined(UTGLR_UNREAL_227_BUILD) || (defined(UTGLR_VERTEX_ALPHA) && !defined(UTGLR_ENGINE_HP2))
 			if (Info.Palette && Info.Palette[128].A != 255 && !(PolyFlags & (PF_Translucent | PF_AlphaBlend))) {
 #else
 			if (Info.Palette && Info.Palette[128].A != 255 && !(PolyFlags & PF_Translucent)) {
@@ -4805,7 +4826,7 @@ void UOpenGLRenderDevice::DrawTile(FSceneNode* Frame, FTextureInfo& Info, FLOAT 
 				if (PolyFlags & PF_AlphaBlend) {
 					fAlpha = _mm_mul_ss(fAlpha, _mm_load_ss(&Info.Texture->Alpha));
 				}
-#elif UTGLR_UNREAL_227_BUILD
+#elif defined(UTGLR_UNREAL_227_BUILD) || (defined(UTGLR_VERTEX_ALPHA) && !defined(UTGLR_ENGINE_HP2))
 				if (PolyFlags & PF_AlphaBlend) {
 					fAlpha = _mm_mul_ss(fAlpha, _mm_load_ss(&Color.W));
 				}
@@ -4834,7 +4855,7 @@ void UOpenGLRenderDevice::DrawTile(FSceneNode* Frame, FTextureInfo& Info, FLOAT 
 				else {
 					dwColor = FPlaneTo_RGBClamped_A255(&Color);
 				}
-#elif UTGLR_UNREAL_227_BUILD
+#elif defined(UTGLR_UNREAL_227_BUILD) || (defined(UTGLR_VERTEX_ALPHA) && !defined(UTGLR_ENGINE_HP2))
 				if (PolyFlags & PF_AlphaBlend) {
 					dwColor = FPlaneTo_RGBAClamped(&Color);
 				}
@@ -4872,7 +4893,7 @@ void UOpenGLRenderDevice::DrawTile(FSceneNode* Frame, FTextureInfo& Info, FLOAT 
 
 #ifdef UTGLR_RUNE_BUILD
 		if (Info.Palette && Info.Palette[128].A != 255 && !(PolyFlags & (PF_Translucent | PF_AlphaBlend))) {
-#elif UTGLR_UNREAL_227_BUILD
+#elif defined(UTGLR_UNREAL_227_BUILD) || (defined(UTGLR_VERTEX_ALPHA) && !defined(UTGLR_ENGINE_HP2))
 		if (Info.Palette && Info.Palette[128].A != 255 && !(PolyFlags & (PF_Translucent | PF_AlphaBlend))) {
 #else
 		if (Info.Palette && Info.Palette[128].A != 255 && !(PolyFlags & PF_Translucent)) {
@@ -4898,7 +4919,7 @@ void UOpenGLRenderDevice::DrawTile(FSceneNode* Frame, FTextureInfo& Info, FLOAT 
 				Color.W = Info.Texture->Alpha;
 			}
 			glColor4fv(&Color.X);
-#elif UTGLR_UNREAL_227_BUILD
+#elif defined(UTGLR_UNREAL_227_BUILD) || (defined(UTGLR_VERTEX_ALPHA) && !defined(UTGLR_ENGINE_HP2))
 			if (PolyFlags & PF_AlphaBlend) {
 				glColor4fv(&Color.X);
 			}
@@ -5908,7 +5929,7 @@ void UOpenGLRenderDevice::UploadTextureExec(FTextureInfo& Info, DWORD PolyFlags,
 
 		//Texture filter params set once for each texture
 		pBind->texParams.texObjFilter = 0;
-#ifdef UTGLR_UNREAL_227_BUILD
+#ifdef UTGLR_HAS_TEXCLAMP
 		// Check if clamped or wrapped (f.e. for Skyboxes). Smirftsch
 		if (Info.UClampMode) {
 			pBind->texParams.texObjFilter |= CT_ADDRESS_U_CLAMP;
@@ -6318,6 +6339,9 @@ void UOpenGLRenderDevice::CacheTextureInfo(FCachedTexture *pBind, const FTexture
 			pBind->texSourceFormat = GL_RGBA;
 			pBind->pConvertBGRA7777 = &UOpenGLRenderDevice::ConvertBGRA7777_RGBA8888;
 		}
+		if (Info.Format == TEXF_RGBA8) {
+			pBind->pConvertBGRA7777 = UseBGRATextures ? &UOpenGLRenderDevice::ConvertBGRA8888_BGRA8888 : &UOpenGLRenderDevice::ConvertBGRA8888_RGBA8888;
+		}
 		pBind->texInternalFormat = GL_RGBA8;
 	}
 
@@ -6492,6 +6516,54 @@ void UOpenGLRenderDevice::ConvertBGRA7777_RGBA8888(const FMipmapBase *Mip, INT L
 	UTGLR_DEBUG_TEX_CONVERT_COUNT(ConvertBGRA7777_RGBA8888);
 }
 
+//32-bit textures with eight bits a channel (TEXF_RGBA8); the ones above have the seven of light and fog maps
+void UOpenGLRenderDevice::ConvertBGRA8888_BGRA8888(const FMipmapBase *Mip, INT Level) {
+	FColor* Ptr = (FColor*)m_texConvertCtx.pCompose;
+	INT StepBits = m_texConvertCtx.stepBits;
+	DWORD VMask = Mip->VSize - 1;
+	DWORD VClampVal = m_texConvertCtx.pBind->VClampVal;
+	DWORD UMask = Mip->USize - 1;
+	DWORD UClampVal = m_texConvertCtx.pBind->UClampVal;
+	INT ij_inc = 1 << StepBits;
+	INT i_stop = 1 << Max(0, (INT)m_texConvertCtx.pBind->VBits - Level + StepBits);
+	INT j_stop = 1 << Max(0, (INT)m_texConvertCtx.pBind->UBits - Level + StepBits);
+	INT i = 0;
+	do { //i_stop always >= 1
+		FColor* Base = (FColor*)Mip->DataPtr + Min<DWORD>(i & VMask, VClampVal) * Mip->USize;
+		INT j = 0;
+		do { //j_stop always >= 1;
+			const FColor& Src = Base[Min<DWORD>(j & UMask, UClampVal)];
+			*Ptr++ = Src;
+		} while ((j += ij_inc) < j_stop);
+	} while ((i += ij_inc) < i_stop);
+}
+
+void UOpenGLRenderDevice::ConvertBGRA8888_RGBA8888(const FMipmapBase *Mip, INT Level) {
+	FColor* Ptr = (FColor*)m_texConvertCtx.pCompose;
+	INT StepBits = m_texConvertCtx.stepBits;
+	DWORD VMask = Mip->VSize - 1;
+	DWORD VClampVal = m_texConvertCtx.pBind->VClampVal;
+	DWORD UMask = Mip->USize - 1;
+	DWORD UClampVal = m_texConvertCtx.pBind->UClampVal;
+	INT ij_inc = 1 << StepBits;
+	INT i_stop = 1 << Max(0, (INT)m_texConvertCtx.pBind->VBits - Level + StepBits);
+	INT j_stop = 1 << Max(0, (INT)m_texConvertCtx.pBind->UBits - Level + StepBits);
+	INT i = 0;
+	do { //i_stop always >= 1
+		FColor* Base = (FColor*)Mip->DataPtr + Min<DWORD>(i & VMask, VClampVal) * Mip->USize;
+		INT j = 0;
+		do { //j_stop always >= 1;
+			const FColor& Src = Base[Min<DWORD>(j & UMask, UClampVal)];
+			Ptr->R = Src.B;
+			Ptr->G = Src.G;
+			Ptr->B = Src.R;
+			Ptr->A = Src.A;
+
+			Ptr++;
+		} while ((j += ij_inc) < j_stop);
+	} while ((i += ij_inc) < i_stop);
+}
+
 void UOpenGLRenderDevice::SetBlendNoCheck(DWORD blendFlags) {
 	guardSlow(UOpenGLRenderDevice::SetBlend);
 
@@ -6503,6 +6575,9 @@ void UOpenGLRenderDevice::SetBlendNoCheck(DWORD blendFlags) {
 
 	//Update main copy of current blend flags early
 	m_curBlendFlags = blendFlags;
+#ifdef UTGLR_ENGINE_BLEND
+	UTGLR_ENGINE_BLEND(blendFlags);
+#endif
 
 #ifdef UTGLR_RUNE_BUILD
 	const DWORD GL_BLEND_FLAG_BITS = PF_Translucent | PF_Modulated | PF_Highlighted | PF_AlphaBlend;
@@ -6677,7 +6752,7 @@ void UOpenGLRenderDevice::SetTexEnvNoCheck(DWORD texUnit, DWORD texEnvFlags) {
 			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_ALPHA_EXT, GL_PREVIOUS_EXT);
 
 			glTexEnvf(GL_TEXTURE_ENV, GL_RGB_SCALE_EXT, 2.0f);
-#ifdef UTGLR_ENGINE_HP2
+#ifdef UTGLR_VERTEX_ALPHA
 			if (texUnit != 0) {
 				//A modulating unit after the base (lightmap, macro) passes the base alpha through instead of
 				//multiplying in its own: UTGLR uploads RGBA7 lightmaps x2 including A, which would otherwise
@@ -6687,7 +6762,7 @@ void UOpenGLRenderDevice::SetTexEnvNoCheck(DWORD texUnit, DWORD texEnvFlags) {
 			}
 #endif
 		}
-#ifdef UTGLR_ENGINE_HP2
+#ifdef UTGLR_VERTEX_ALPHA
 		else if ((texUnit != 0) && SUPPORTS_GL_EXT_texture_env_combine) {
 			//OneXBlending: the same alpha pass-through at 1x colour scale (plain GL_MODULATE would multiply alpha)
 			glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
@@ -7292,11 +7367,7 @@ void UOpenGLRenderDevice::SetProjectionStateNoCheck(bool requestNearZRangeHackPr
 	}
 
 	//Set zFar
-#ifdef UTGLR_UNREAL_227_BUILD
-	zFar = 49152.0f;
-#else
-	zFar = 32768.0f;
-#endif
+	zFar = UTGLR_FAR_PLANE;
 
 	glFrustum(-m_RProjZ * zNear, +m_RProjZ * zNear, -m_Aspect*m_RProjZ * zNear, +m_Aspect*m_RProjZ * zNear, 1.0 * zNear, zFar);
 

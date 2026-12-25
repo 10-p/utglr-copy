@@ -39,10 +39,32 @@
 //                        DrawTriangles) and its blend semantics.
 // UTGLR_HAS_ALPHABLEND enables the Rune/227 PF_AlphaBlend path (straight alpha, no additive fog pass),
 // which HP2 uses for its Highlighted|Translucent vertex-alpha mode and for Lumos.
+// An engine's build can name a header of its own in UTGLR_ENGINE_HEADER (included after the engine's headers), add
+// members to the render device with UTGLR_ENGINE_METHODS, driver flags with UTGLR_ENGINE_FLAGS and what a change of the
+// blending needs with UTGLR_ENGINE_BLEND(flags), and set:
+//   UTGLR_VERTEX_ALPHA:  PF_AlphaBlend is straight alpha, with the opacity in a vertex's Light.W and a tile's Color.W;
+//                        derived for HP2.
+//   UTGLR_HAS_TEXCLAMP:  FTextureInfo has UClampMode and VClampMode; derived for the 227 build.
+//   UTGLR_FAR_PLANE:     the far plane of the perspective projection.
+//   UTGLR_UV_MATRIX(Info, M): writes UU VU UV VV U0 V0 to the six floats M, the change of a texture's coordinates (in
+//                        repeats of the texture), and gives whether it has one. The texture matrix of the unit applies it.
 #if defined(UTGLR_ENGINE_UT99DC) && !defined(UTGLR_ENGINE_HP2)
 #define UTGLR_ENGINE_V400 1
 #endif
-#if defined(UTGLR_RUNE_BUILD) || defined(UTGLR_UNREAL_227_BUILD) || defined(UTGLR_ENGINE_HP2)
+#if defined(UTGLR_ENGINE_HP2) && !defined(UTGLR_VERTEX_ALPHA)
+#define UTGLR_VERTEX_ALPHA 1
+#endif
+#if defined(UTGLR_UNREAL_227_BUILD) && !defined(UTGLR_HAS_TEXCLAMP)
+#define UTGLR_HAS_TEXCLAMP 1
+#endif
+#ifndef UTGLR_FAR_PLANE
+#ifdef UTGLR_UNREAL_227_BUILD
+#define UTGLR_FAR_PLANE 49152.0f
+#else
+#define UTGLR_FAR_PLANE 32768.0f
+#endif
+#endif
+#if !defined(UTGLR_HAS_ALPHABLEND) && (defined(UTGLR_RUNE_BUILD) || defined(UTGLR_UNREAL_227_BUILD) || defined(UTGLR_VERTEX_ALPHA))
 #define UTGLR_HAS_ALPHABLEND 1
 #endif
 #if defined(UTGLR_ENGINE_HP2)
@@ -791,8 +813,10 @@ class UOpenGLRenderDevice : public URenderDevice {
 #ifdef UTGLR_ENGINE_HP2
 	//Opacity of the Lumos complex surface being drawn (1 - cAlpha/255), 1 for every other surface
 	FLOAT m_hp2SurfOpacity;
+#endif
+#ifdef UTGLR_VERTEX_ALPHA
 	//The buffered gouraud batch is straight-alpha (PF_AlphaBlend) and takes its vertex alpha from Light.W
-	bool m_hp2VertexAlpha;
+	bool m_vertexAlpha;
 #endif
 
 	DWORD m_curTexEnvFlags[MAX_TMUNITS];
@@ -1171,6 +1195,41 @@ class UOpenGLRenderDevice : public URenderDevice {
 	void PreDrawGouraud(FSceneNode* Frame, FLOAT FogDistance, FPlane FogColor);
 	void PostDrawGouraud(FLOAT FogDistance);
 #endif
+#ifdef UTGLR_ENGINE_METHODS
+	UTGLR_ENGINE_METHODS
+#endif
+#ifdef UTGLR_UV_MATRIX
+	// The change of the coordinates that each texture unit's matrix holds; unused while bOn is false.
+	struct FUVMatrix {
+		FLOAT M[6];
+		bool bOn;
+	} m_uvMatrix[MAX_TMUNITS];
+
+	// Whether a texture needs another matrix than the one its unit has.
+	inline bool UVMatrixDiffers(INT Multi, FTextureInfo* Info, FUVMatrix &Next) const {
+		const FUVMatrix &Cur = m_uvMatrix[Multi];
+		Next.bOn = Info && UTGLR_UV_MATRIX((*Info), Next.M);
+		return (Next.bOn != Cur.bOn) || (Next.bOn && (appMemcmp(Next.M, Cur.M, sizeof(Next.M)) != 0));
+	}
+
+	// Sets the texture matrix of the active unit, which is Multi.
+	inline void SetUVMatrix(INT Multi, FTextureInfo* Info) {
+		FUVMatrix Next;
+		if (!UVMatrixDiffers(Multi, Info, Next)) {
+			return;
+		}
+		m_uvMatrix[Multi] = Next;
+		glMatrixMode(GL_TEXTURE);
+		if (Next.bOn) {
+			const FLOAT* M = Next.M;
+			const FLOAT Matrix[16] = { M[0], M[1], 0.0f, 0.0f,  M[2], M[3], 0.0f, 0.0f,  0.0f, 0.0f, 1.0f, 0.0f,  M[4], M[5], 0.0f, 1.0f };
+			glLoadMatrixf(Matrix);
+		}
+		else {
+			glLoadIdentity();
+		}
+	}
+#endif
 	void DrawGouraudPolygonOld(FSceneNode* Frame, FTextureInfo& Info, FTransTexture** Pts, INT NumPts, DWORD PolyFlags, FSpanBuffer* Span);
 #ifdef UTGLR_ENGINE_HP2
 	void HP2DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& Info, FTransTexture** Pts, INT NumPts, DWORD PolyFlags, FSpanBuffer* Span);
@@ -1203,6 +1262,9 @@ class UOpenGLRenderDevice : public URenderDevice {
 		}
 	}
 	inline void SetAlphaTexture(INT Multi) {
+#ifdef UTGLR_UV_MATRIX
+		SetUVMatrix(Multi, NULL);
+#endif
 		if (TexInfo[Multi].CurrentCacheID != TEX_CACHE_ID_ALPHA_TEX) {
 			SetAlphaTextureNoCheck(Multi);
 		}
@@ -1219,6 +1281,9 @@ class UOpenGLRenderDevice : public URenderDevice {
 		// Set panning.
 		Tex.UPan = Info.Pan.X + (PanBias * Info.UScale);
 		Tex.VPan = Info.Pan.Y + (PanBias * Info.VScale);
+#ifdef UTGLR_UV_MATRIX
+		SetUVMatrix(Multi, &Info);
+#endif
 
 		//PF_Memorized used internally to indicate 16-bit texture
 		PolyFlags &= ~PF_Memorized;
@@ -1265,6 +1330,9 @@ class UOpenGLRenderDevice : public URenderDevice {
 		// Set panning.
 		Tex.UPan = Info.Pan.X;
 		Tex.VPan = Info.Pan.Y;
+#ifdef UTGLR_UV_MATRIX
+		SetUVMatrix(Multi, &Info);
+#endif
 
 		//PF_Memorized used internally to indicate 16-bit texture
 		PolyFlags &= ~PF_Memorized;
@@ -1325,6 +1393,8 @@ class UOpenGLRenderDevice : public URenderDevice {
 	void FASTCALL ConvertBGRA7777_BGRA8888(const FMipmapBase *Mip, INT Level);
 	void FASTCALL ConvertBGRA7777_BGRA8888_NoClamp(const FMipmapBase *Mip, INT Level);
 	void FASTCALL ConvertBGRA7777_RGBA8888(const FMipmapBase *Mip, INT Level);
+	void FASTCALL ConvertBGRA8888_BGRA8888(const FMipmapBase *Mip, INT Level);
+	void FASTCALL ConvertBGRA8888_RGBA8888(const FMipmapBase *Mip, INT Level);
 
 	inline void FASTCALL SetBlend(DWORD PolyFlags) {
 #ifdef UTGLR_RUNE_BUILD
@@ -1337,7 +1407,7 @@ class UOpenGLRenderDevice : public URenderDevice {
 			}
 		}
 		else
-#elif defined(UTGLR_ENGINE_HP2)
+#elif defined(UTGLR_VERTEX_ALPHA)
 		//Straight alpha (vertex-alpha actors, Lumos surfaces) never gains PF_Occlude here: depth writes follow
 		//the incoming flags (Render chose them for Lumos; HP2's D3D7 driver gives blended polys no Occlude).
 		//Alpha blending already hides masked-out texels.
