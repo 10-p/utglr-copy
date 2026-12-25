@@ -817,7 +817,8 @@ void UOpenGLRenderDevice::StaticConstructor() {
 	const UBOOL UTGLR_DEFAULT_UseS3TC = 1;
 #endif
 
-#if defined UTGLR_DX_BUILD || defined UTGLR_RUNE_BUILD
+//Unreal's weapons in hand come nearer than the near plane of the hack
+#if defined UTGLR_DX_BUILD || defined UTGLR_RUNE_BUILD || ENGINE_VERSION < 300
 	const UBOOL UTGLR_DEFAULT_ZRangeHack = 0;
 #else
 	const UBOOL UTGLR_DEFAULT_ZRangeHack = 1;

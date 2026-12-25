@@ -41,6 +41,8 @@ It adds:
   window and SDL, and the inline assembly and SEH blocks compile only with MSVC.
 * **Multisampled back buffer on the web**: `UseAA` asks the engine for a back buffer with `NumAASamples`
   samples (`ufront_backbuffer_samples`, WebGL 2 only).
+* **No `ZRangeHack` on Unreal**: it is off by default there, because Unreal's weapons in hand come nearer than its near
+  plane.
 * **32-bit textures**: a `TEXF_RGBA8` texture uploads its eight bits a channel as they are; only light and fog maps
   (`TEXF_RGBA7`, seven bits) are doubled.
 * **LP64 pointer arithmetic**: pointer alignment and the bind-map node offset go through `UPTRINT`.
